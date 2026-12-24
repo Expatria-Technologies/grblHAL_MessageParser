@@ -173,7 +173,6 @@ grbl_data_t *setGrblReceiveCallback (grbl_callback_ptr fn)
 #endif
     grbl_data.changed.flags = (uint32_t)-1;
     grbl_data.changed.await_ack = grbl_data.changed.reset = false;
-    grbl_data.changed.unassigned = 0;
 
     return &grbl_data;
 }
@@ -264,57 +263,54 @@ static bool parseUint (uint32_t *value, char *data)
     return changed;
 }
 
+// Splits a comma separated list in place, returns the number of elements found (max. max_items).
+static uint_fast8_t splitList (char *data, char **items, uint_fast8_t max_items)
+{
+    uint_fast8_t n = 0;
+
+    while(data && n < max_items) {
+        items[n++] = data;
+        if((data = strchr(data, ',')))
+            *data++ = '\0';
+    }
+
+    return n;
+}
+
+#define N_COORDS (sizeof(machine_coords_t) / sizeof(float))
+
 static void parsePositions (char *data)
 {
-    char *next;
+    char *items[N_COORDS];
+    uint_fast8_t idx, n_axis = splitList(data, items, N_COORDS);
 
-    next = strchr(data, ',');
-    *next++ = '\0';
+    if(n_axis < 3) // incomplete report
+        return;
 
-    if(parseDecimal(&grbl_data.position.x, data))
-        grbl_data.changed.xpos = true;
+    grbl_data.n_axis = n_axis;
 
-    data = next;
-    next = strchr(data, ',');
-    *next++ = '\0';
-
-    if(parseDecimal(&grbl_data.position.y, data))
-        grbl_data.changed.ypos = true;
-
-    if(parseDecimal(&grbl_data.position.z, next))
-        grbl_data.changed.zpos = true;
+    for(idx = 0; idx < n_axis; idx++) {
+        if(parseDecimal(&grbl_data.position.values[idx], items[idx]))
+            grbl_data.changed.flags |= 1 << idx; // xpos, ypos, zpos, apos
+    }
 }
 
 static void parseOffsets (char *data)
 {
-    if(grbl_data.useWPos) {
+    char *items[N_COORDS];
+    uint_fast8_t idx, n_axis = splitList(data, items, N_COORDS);
 
-        grbl_data.changed.offset = grbl_data.offset.x != 0.0f ||
-                                    grbl_data.offset.y != 0.0f ||
-                                     grbl_data.offset.z != 0.0f;
+    if(n_axis < 3) // incomplete report
+        return;
 
-        grbl_data.offset.x =
-        grbl_data.offset.y =
-        grbl_data.offset.z = 0.0f;
-
-    } else {
-
-        char *next;
-
-        next = strchr(data, ',');
-        *next++ = '\0';
-
-        if(parseDecimal(&grbl_data.offset.x, data))
-            grbl_data.changed.offset = true;
-
-        data = next;
-        next = strchr(data, ',');
-        *next++ = '\0';
-
-        if(parseDecimal(&grbl_data.offset.y, data))
-            grbl_data.changed.offset = true;
-
-        if(parseDecimal(&grbl_data.offset.z, next))
+    for(idx = 0; idx < n_axis; idx++) {
+        // Work positions already has the offset applied.
+        if(grbl_data.useWPos) {
+            if(grbl_data.offset.values[idx] != 0.0f) {
+                grbl_data.offset.values[idx] = 0.0f;
+                grbl_data.changed.offset = true;
+            }
+        } else if(parseDecimal(&grbl_data.offset.values[idx], items[idx]))
             grbl_data.changed.offset = true;
     }
 
@@ -323,30 +319,26 @@ static void parseOffsets (char *data)
 
 static void parseOverrides (char *data)
 {
-    char *next;
+    char *items[3];
     uint32_t value;
 
-    next = strchr(data, ',');
-    *next++ = '\0';
+    if(splitList(data, items, 3) != 3) // incomplete report
+        return;
 
     value = grbl_data.override.feed_rate;
-    if(parseUint(&value, data)) {
+    if(parseUint(&value, items[0])) {
         grbl_data.changed.feed_override = true;
         grbl_data.override.feed_rate = (override_t)value;
     }
 
-    data = next;
-    next = strchr(data, ',');
-    *next++ = '\0';
-
     value = grbl_data.override.rapid_rate;
-    if(parseUint(&value, data)) {
+    if(parseUint(&value, items[1])) {
         grbl_data.changed.rapid_override = true;
         grbl_data.override.rapid_rate = (override_t)value;
     }
 
     value = grbl_data.override.spindle_rpm;
-    if(parseUint(&value, data)) {
+    if(parseUint(&value, items[2])) {
         grbl_data.changed.rpm_override = true;
         grbl_data.override.spindle_rpm = (override_t)value;
     }
@@ -354,23 +346,50 @@ static void parseOverrides (char *data)
 
 static void parseFeedSpeed (char *data)
 {
-    char *next;
+    char *items[3];
+    uint_fast8_t n = splitList(data, items, 3);
 
-    next = strchr(data, ',');
-    *next++ = '\0';
-
-    if(parseDecimal(&grbl_data.feed_rate, data))
+    if(parseDecimal(&grbl_data.feed_rate, items[0]))
         grbl_data.changed.feed = true;
 
-    data = next;
-    if((next = strchr(data, ',')))
-        *next++ = '\0';
-
-    if(parseDecimal(&grbl_data.spindle.rpm_programmed, data))
+    if(n > 1 && parseDecimal(&grbl_data.spindle.rpm_programmed, items[1]))
         grbl_data.changed.rpm = true;
 
-    if(next && parseDecimal(&grbl_data.spindle.rpm_actual, next))
+    if(n > 2 && parseDecimal(&grbl_data.spindle.rpm_actual, items[2]))
         grbl_data.changed.rpm = true;
+}
+
+// Parses G54 - G59, G59.1 - G59.3
+static void parseWCS (char *data)
+{
+    int32_t id = -1;
+
+    if(data[0] == 'G' && data[1] == '5' && data[2] >= '4' && data[2] <= '9') {
+        if(data[3] == '\0')
+            id = CoordinateSystem_G54 + (data[2] - '4');
+        else if(data[2] == '9' && data[3] == '.' && data[4] >= '1' && data[4] <= '3' && data[5] == '\0')
+            id = CoordinateSystem_G59 + (data[4] - '0');
+    }
+
+    if(id >= 0 && id < N_WorkCoordinateSystems && grbl_data.wcs != (coord_system_id_t)id) {
+        grbl_data.wcs = (coord_system_id_t)id;
+        grbl_data.changed.modes = true;
+    }
+}
+
+// Parses <all homed>{,<homed axes mask>}
+static void parseHomed (char *data)
+{
+    char *items[2];
+    uint_fast8_t n = splitList(data, items, 2);
+    bool homed = *items[0] == '1';
+    uint8_t axes = n > 1 ? (uint8_t)atoi(items[1]) : 0;
+
+    if(grbl_data.homed != homed || grbl_data.homedAxes.mask != axes) {
+        grbl_data.homed = homed;
+        grbl_data.homedAxes.mask = axes;
+        grbl_data.changed.modes = true;
+    }
 }
 
 static void parseData (char *block)
@@ -388,6 +407,10 @@ static void parseData (char *block)
             grblClearAlarm();
         return;
     }
+
+    // Drop realtime reports that have lost characters, a fragment can be mistaken for valid data.
+    if(block[0] == '<' && (block[strlen(block) - 1] != '>' || strchr(&block[1], '<')))
+        return;
 
     if(block[0] == '<' || block[0] =='[') // strip last character from long messages
         block[strlen(block) - 1] = '\0';
@@ -436,13 +459,22 @@ static void parseData (char *block)
             } else if(!strncmp(line, "FS:", 3))
                 parseFeedSpeed(line + 3);
 
+            else if(!strncmp(line, "F:", 2)) // spindle speed not variable
+                parseFeedSpeed(line + 2);
+
             else if(!strncmp(line, "WCO:", 4))
                 parseOffsets(line + 4);
 
+            else if(!strncmp(line, "WCS:", 4))
+                parseWCS(line + 4);
+
+            else if(!strncmp(line, "H:", 2))
+                parseHomed(line + 2);
+
             else if(!strncmp(line, "Pn:", 3)) {
                 pins = true;
-                if((grbl_data.changed.pins = (strcmp(grbl_data.pins, line + 3) != 0)));
-                    strcpy(grbl_data.pins, line + 3);
+                if((grbl_data.changed.pins = strncmp(grbl_data.pins, line + 3, sizeof(grbl_data.pins) - 1) != 0))
+                    strncpy(grbl_data.pins, line + 3, sizeof(grbl_data.pins) - 1);
 
             } else if(!strncmp(line, "D:", 2)) {
                 grbl_data.xModeDiameter = line[2] == '1';
@@ -732,9 +764,9 @@ static void parse_settings (char *line)
         line = strtok(&line[1], "=");
         setting = atoi(line);
         line = strtok(NULL, "=");
-        float value = atof(line);
+        float value = line ? atof(line) : 0.0f;
 
-        switch((setting_type_t)setting) {
+        switch((setting_id_t)setting) {
 
             case Setting_JogStepSpeed:
                 settings.jog_config.step_speed = value;
@@ -776,7 +808,7 @@ static void parse_settings (char *line)
                 settings.homing_enabled = ((uint32_t)value & 0x01) != 0;
                 break;
 
-            case Setting_LaserMode:
+            case Setting_Mode:
                 settings.mode = (uint32_t)value;
                 break;
 
@@ -908,7 +940,7 @@ void grblPollSerial (void)
 
 __attribute__((weak)) int16_t serial_getC (void) { return SERIAL_NO_DATA; }
 __attribute__((weak)) void serial_writeLn (const char *data) {}
-__attribute__((weak)) void serial_RxCancel (void);
+__attribute__((weak)) void serial_RxCancel (void) {}
 
 #endif // PARSER_SERIAL_ENABLE
 
@@ -919,7 +951,7 @@ __attribute__((weak)) void serial_RxCancel (void);
 static char *spins (control_signals_t signals)
 {
     static const char pinmap[] = "RHSDLTE FM    P ";
-    static char pins[17];
+    static char pins[MAX_PINS_LENGTH];
 
     char *s = pins, *map = (char *)pinmap;
 
