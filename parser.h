@@ -55,6 +55,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #define SERIAL_NO_DATA -1
 #define MAX_BLOCK_LENGTH 256
 
+#define MAX_PINS_LENGTH 32
+
 #define NUMSTATES 11
 
 #define X_AXIS 0
@@ -136,12 +138,12 @@ typedef union {
                  jog_mode       :1,
                  tlo_reference  :1,
                  auto_reporting :1,
-                 unassigned     :1;
+                 modes          :1; //!< active WCS or homed status changed
     };
 } changes_t;
 
 typedef struct {
-    uint8_t n_axis;
+    uint8_t n_axis;                 //!< number of axes in the last report, 3 or 4. Higher axes are ignored.
     grbl_t grbl;
     machine_coords_t position;
     machine_coords_t offset;
@@ -155,6 +157,9 @@ typedef struct {
     bool mpgMode;
     bool xModeDiameter;
     bool tloReferenced;
+    bool homed;                     //!< all axes that should be homed are homed, from |H:
+    axes_signals_t homedAxes;       //!< homed axes, only reported when single axis homing is enabled
+    coord_system_id_t wcs;          //!< active work coordinate system, from |WCS:
     bool autoReporting;
     uint32_t autoReportingInterval;
     jog_mode_t jog_mode;
@@ -162,7 +167,7 @@ typedef struct {
     uint8_t alarm;
     uint8_t error;
     leds_t leds;
-    char pins[10];
+    char pins[MAX_PINS_LENGTH];
     char block[MAX_BLOCK_LENGTH];
     char message[MAX_BLOCK_LENGTH];
 } grbl_data_t;

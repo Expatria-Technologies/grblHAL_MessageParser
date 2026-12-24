@@ -22,6 +22,22 @@
 
 // NOTE: This file contains parts of various files copied from grbl for use by MPG/DRO processor
 
+#ifndef _GRBL_H_
+#define _GRBL_H_
+
+#include <stdint.h>
+
+#ifndef COMPATIBILITY_LEVEL
+#define COMPATIBILITY_LEVEL 0
+#endif
+
+// Only used for sizing the reserved setting ranges below.
+#ifndef N_AXIS
+#define N_AXIS 8
+#endif
+
+#define AXIS_SETTINGS_INCREMENT 10 // Must be greater than the number of axis settings.
+
 // Define realtime command special characters. These characters are 'picked-off' directly from the
 // serial read data stream and are not passed to the grbl line execution parser. Select characters
 // that do not and must not exist in the streamed g-code program. ASCII control characters may be
@@ -227,6 +243,20 @@ typedef enum {
     Alarm_ExpanderException = 20,               //!< 20
     Alarm_AlarmMax = Alarm_ExpanderException
 } __attribute__ ((__packed__)) alarm_code_t;
+
+// Offsets from the base settings, from the grblHAL core (modbus.h) and the encoder plugin.
+enum {
+    Setting_ModbusIpAddress = 0,
+    Setting_ModbusPort      = 1,
+    Setting_ModbusId        = 2
+};
+
+enum {
+    Setting_EncoderMode           = 0,
+    Setting_EncoderCPR            = 1,
+    Setting_EncoderCPD            = 2,
+    Setting_EncoderDblClickWindow = 3
+};
 
 typedef enum {
     Setting_PulseMicroseconds = 0,
@@ -845,4 +875,4 @@ typedef struct {
 //    gc_override_flags_t control;    //!< Tracks override control states.
 } overrides_t;
 
-#endif
+#endif // _GRBL_H_
